@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">AirScreens</string>
+    <string name="safety_title">Before you enter AR</string>
+    <string name="safety_message">Watch your surroundings while using AR.</string>
+    <string name="safety_detail">Keep clear of stairs, furniture, traffic, and fragile objects. Stay seated or move slowly while viewing floating windows.</string>
+    <string name="safety_continue">I understand</string>
+    <string name="camera_permission_title">Camera access required</string>
+    <string name="camera_permission_message">AirScreens uses your rear camera to display the real world behind floating 3D windows and track surfaces around you. No video is recorded or uploaded.</string>
+    <string name="camera_permission_grant">Allow Camera</string>
+    <string name="camera_permission_settings">Open Settings</string>
+    <string name="arcore_install_title">Google Play Services for AR needed</string>
+    <string name="arcore_install_message">Install Google Play Services for AR to enable 6DoF room tracking, plane detection, and spatial anchors.</string>
+    <string name="arcore_update_title">Update ARCore services</string>
+    <string name="arcore_update_message">A newer version of Google Play Services for AR is required for stable tracking.</string>
+    <string name="arcore_install_action">Install / Update</string>
+    <string name="arcore_unsupported_title">ARCore not supported</string>
+    <string name="arcore_unsupported_message">This device does not support ARCore world tracking. Run AirScreens on a physical ARCore-certified Android phone (not an emulator).</string>
+    <string name="arcore_retry">Check Again</string>
+    <string name="action_place_window">Place window</string>
+    <string name="action_add_window">Add</string>
+    <string name="action_delete_window">Delete</string>
+    <string name="action_recenter">Recenter</string>
+    <string name="action_pin_wall">Pin to wall</string>
+    <string name="action_lock">Lock</string>
+    <string name="action_unlock">Unlock</string>
+    <string name="action_interact">Interact</string>
+    <string name="action_move">Move</string>
+    <string name="action_pip">PiP</string>
+    <string name="action_windows">Windows</string>
+    <string name="hint_place_surface">Tap a detected surface or empty air to place a window</string>
+    <string name="hint_move_mode">Drag to move • Pinch to resize • Twist to rotate</string>
+    <string name="hint_pin_wall">Tap a wall or table plane to snap the window flat</string>
+    <string name="hint_interact_mode">Tap a window to focus and interact with it</string>
+</resources>

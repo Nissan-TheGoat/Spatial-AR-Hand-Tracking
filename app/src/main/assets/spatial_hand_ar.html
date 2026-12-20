@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>AirScreens — Quest Hand-Tracking Passthrough</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --glass-bg: rgba(24, 27, 35, 0.62);
+      --glass-strong: rgba(16, 18, 24, 0.78);
+      --glass-border: rgba(255, 255, 255, 0.28);
+      --glass-highlight: rgba(255, 255, 255, 0.65);
+      --cyan: #22d3ee;
+      --cyan-glow: rgba(34, 211, 238, 0.72);
+      --text: #f8fafc;
+      --muted: rgba(226, 232, 240, 0.74);
+      --proj-scale: 1;
+      --proj-rx: 2deg;
+      --proj-ry: -4deg;
+      --room-dim: 0.14;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #07080b;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    /* Live rear/front camera passthrough */
+    #cameraFeed {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      background: radial-gradient(circle at 50% 45%, #1c2230 0%, #090b10 75%);
+      transition: transform 0.25s ease;
+    }
+
+    #cameraFeed.mirrored {
+      transform: scaleX(-1);
+    }
+
+    /* Headset passthrough vignette & cinema dimmer */
+    #passthroughShade {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at center, transparent 48%, rgba(0, 0, 0, 0.62) 100%),
+        rgba(5, 7, 11, var(--room-dim));
+    }
+
+    /* Canvas rendering hand landmarks & glowing VR laser raycast beam */
+    #handCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 25;
+      pointer-events: none;
+    }
+
+    /* 3D Perspective stage holding the floating YouTube Projector */
+    #spatialStage {
+      position: fixed;
+      inset: 0;
+      z-index: 12;
+      perspective: 1250px;
+      pointer-events: none;
+    }
+
+    #projectorWrap {
+      position: absolute;
+      left: 50%;
+      top: 44%;
+      width: min(86vw, 540px);
+      transform-style: preserve-3d;
+      transform:
+        translate(-50%, -50%)
+        scale(var(--proj-scale))
+        rotateX(var(--proj-rx))
+        rotateY(var(--proj-ry));
+      transition: box-shadow 0.22s ease, border-color 0.22s ease;
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    #projectorWrap.grabbing .projector-card {
+      border-color: rgba(34, 211, 238, 0.92);
+      box-shadow:
+        0 30px 75px rgba(0, 0, 0, 0.65),
+        0 0 42px rgba(34, 211, 238, 0.42),
+        inset 0 1px 0 rgba(255, 255, 255, 0.52);
+    }
+
+    .projector-card {
+      width: 100%;
+      border-radius: 26px;
+      background: var(--glass-bg);
+      backdrop-filter: blur(22px) saturate(140%);
+      -webkit-backdrop-filter: blur(22px) saturate(140%);
+      border: 1.5px solid var(--glass-border);
+      box-shadow:
+        0 26px 65px rgba(0, 0, 0, 0.56),
+        0 0 34px rgba(148, 210, 255, 0.20),
+        inset 0 1px 0 rgba(255, 255, 255, 0.45);
+      overflow: hidden;
+    }
+
+    /* Draggable top bar targeted by hand beam + pinch */
+    .drag-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04));
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .drag-bar.ray-hover {
+      background: linear-gradient(180deg, rgba(34, 211, 238, 0.28), rgba(255, 255, 255, 0.08));
+    }
+
+    .drag-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan-glow);
+    }
+
+    .grip-pill {
+      width: 58px;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.56);
+    }
+
+    .drag-hint {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Embedded 16:9 YouTube iframe */
+    .iframe-shell {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #06070a;
+    }
+
+    #ytPlayerFrame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* URL/ID bar + Preset chips outside iframe */
+    .url-row {
+      display: flex;
+      gap: 8px;
+      padding: 10px 12px 6px;
+      background: rgba(12, 14, 20, 0.55);
+    }
+
+    .url-input {
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      border-radius: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.10);
+      color: var(--text);
+      padding: 0 13px;
+      font-size: 12px;
+      outline: none;
+      user-select: text;
+    }
+
+    .url-input::placeholder {
+      color: rgba(255, 255, 255, 0.5);
+    }
+
+    .glass-btn {
+      min-height: 36px;
+      padding: 0 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: transform 0.12s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .glass-btn:hover,
+    .glass-btn.ray-hover {
+      background: rgba(255, 255, 255, 0.28);
+      border-color: rgba(34, 211, 238, 0.9);
+      box-shadow: 0 0 18px rgba(34, 211, 238, 0.38);
+      transform: scale(1.04);
+    }
+
+    .glass-btn.primary {
+      background: rgba(255, 255, 255, 0.9);
+      color: #0b0d12;
+      border-color: transparent;
+    }
+
+    .glass-btn.primary.ray-hover {
+      background: var(--cyan);
+      color: #06131a;
+    }
+
+    .preset-row {
+      display: flex;
+      gap: 6px;
+      padding: 4px 12px 10px;
+      overflow-x: auto;
+      background: rgba(12, 14, 20, 0.55);
+      scrollbar-width: none;
+    }
+
+    .preset-row::-webkit-scrollbar {
+      display: none;
+    }
+
+    .preset-chip {
+      min-height: 28px;
+      padding: 0 11px;
+      font-size: 11px;
+      white-space: nowrap;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .preset-chip.ray-hover,
+    .preset-chip.active {
+      color: var(--text);
+      border-color: rgba(34, 211, 238, 0.85);
+      background: rgba(34, 211, 238, 0.22);
+    }
+
+    /* External VR-pinchable Play / Pause / Mute / Size controls outside the iframe */
+    .external-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: var(--glass-strong);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+    }
+
+    .size-badge {
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 38px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Minimal floating bottom grab handle bar */
+    .bottom-handle-bar {
+      width: 116px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.65);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .bottom-handle-bar.ray-hover {
+      background: var(--cyan);
+      box-shadow: 0 0 14px var(--cyan-glow);
+    }
+
+    /* Top headset status bar */
+    #topHud {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 12px;
+      right: 12px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .hud-pill {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: var(--glass-strong);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--glass-border);
+      font-size: 12px;
+    }
+
+    /* Bottom Quest calibration dock (pinch sensitivity + room dim + camera flip) */
+    #bottomHud {
+      position: fixed;
+      bottom: max(12px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      width: min(94vw, 600px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--glass-strong);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-border);
+    }
+
+    .slider-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .slider-group input[type="range"] {
+      flex: 1;
+      min-width: 54px;
+      accent-color: var(--cyan);
+      cursor: pointer;
+    }
+
+    /* Floating circular reticle driven by index-finger laser beam */
+    #reticle {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      background: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 0 18px rgba(255, 255, 255, 0.45);
+      transform: translate(-50%, -50%) scale(1);
+      transition: transform 0.08s ease, width 0.1s ease, height 0.1s ease, background 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease;
+      pointer-events: none;
+      z-index: 40;
+      opacity: 0;
+    }
+
+    #reticle.visible {
+      opacity: 1;
+    }
+
+    #reticle.pinching {
+      width: 14px;
+      height: 14px;
+      border-color: var(--cyan);
+      background: var(--cyan);
+      box-shadow: 0 0 24px var(--cyan-glow), 0 0 8px #ffffff;
+    }
+
+    /* Clean Start Camera landing screen */
+    #landingOverlay {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background:
+        radial-gradient(ellipse at top, rgba(34, 211, 238, 0.18), transparent 55%),
+        radial-gradient(ellipse at bottom, rgba(139, 92, 246, 0.14), transparent 55%),
+        rgba(8, 10, 14, 0.94);
+    }
+
+    #landingOverlay.hidden {
+      display: none;
+    }
+
+    .landing-card {
+      width: min(92vw, 420px);
+      border-radius: 30px;
+      padding: 28px 24px;
+      background: rgba(24, 27, 36, 0.8);
+      backdrop-filter: blur(26px);
+      -webkit-backdrop-filter: blur(26px);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.6);
+      text-align: center;
+    }
+
+    .landing-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(34, 211, 238, 0.16);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      color: var(--cyan);
+      font-size: 11px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+
+    .landing-card h1 {
+      margin: 0 0 10px;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+    }
+
+    .landing-card p {
+      margin: 0 0 20px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
+    .start-cta {
+      width: 100%;
+      height: 52px;
+      border: 0;
+      border-radius: 26px;
+      background: linear-gradient(135deg, #ffffff 0%, #bae6fd 100%);
+      color: #06090f;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 12px 30px rgba(34, 211, 238, 0.25);
+    }
+
+    .landing-hint {
+      margin-top: 12px !important;
+      font-size: 12px !important;
+      color: rgba(255, 255, 255, 0.56) !important;
+    }
+
+    .status-toast {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 50;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(16, 18, 26, 0.85);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      font-size: 12px;
+      color: var(--text);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .status-toast.show {
+      opacity: 1;
+    }
+
+    @media (max-width: 520px) {
+      #projectorWrap {
+        width: 92vw;
+      }
+      .drag-hint {
+        display: none;
+      }
+      .external-controls {
+        border-radius: 22px;
+        gap: 6px;
+      }
+      #bottomHud {
+        flex-wrap: wrap;
+        border-radius: 24px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Rear / Front camera live passthrough -->
+  <video id="cameraFeed" autoplay playsinline muted></video>
+  <div id="passthroughShade"></div>
+
+  <!-- 3D Projected YouTube Glass Window -->
+  <div id="spatialStage">
+    <div id="projectorWrap">
+      <div class="projector-card">
+        <div id="dragBar" class="drag-bar ray-target" data-role="drag-handle">
+          <div class="drag-title">
+            <span class="live-dot"></span>
+            <span>YouTube Projector</span>
+          </div>
+          <div class="grip-pill"></div>
+          <div class="drag-hint">Aim beam + pinch to move</div>
+        </div>
+
+        <div class="iframe-shell">
+          <div id="ytPlayerFrame"></div>
+        </div>
+
+        <div class="url-row">
+          <input id="videoUrlInput" class="url-input" type="text" placeholder="Paste YouTube URL or Video ID…" />
+          <button id="loadVideoBtn" class="glass-btn primary ray-target" type="button">Load</button>
+        </div>
+
+        <div class="preset-row">
+          <button class="preset-chip ray-target active" type="button" data-vid="jfKfPfyJRdk">Lo-Fi Beats</button>
+          <button class="preset-chip ray-target" type="button" data-vid="LXb3EKWsInQ">Costa Rica 4K</button>
+          <button class="preset-chip ray-target" type="button" data-vid="aqz-KE-bpKQ">Big Buck Bunny</button>
+          <button class="preset-chip ray-target" type="button" data-vid="86YLFOog4GM">Earth Live</button>
+        </div>
+      </div>
+
+      <!-- Custom Play/Pause/Size/Mute controls OUTSIDE iframe so hand beam can reliably pinch-click them -->
+      <div class="external-controls">
+        <button id="playPauseBtn" class="glass-btn primary ray-target" type="button">Play</button>
+        <button id="muteToggleBtn" class="glass-btn ray-target" type="button">Mute</button>
+        <button id="sizeMinusBtn" class="glass-btn ray-target" type="button">−</button>
+        <span id="sizeLabel" class="size-badge">100%</span>
+        <button id="sizePlusBtn" class="glass-btn ray-target" type="button">+</button>
+        <button id="recenterBtn" class="glass-btn ray-target" type="button">Reset</button>
+      </div>
+
+      <div id="bottomHandle" class="bottom-handle-bar ray-target" data-role="drag-handle" title="Pinch to drag projector"></div>
+    </div>
+  </div>
+
+  <!-- Glowing hand skeleton + VR raycast laser beam -->
+  <canvas id="handCanvas"></canvas>
+
+  <!-- Floating circular reticle -->
+  <div id="reticle"></div>
+
+  <!-- Top passthrough status & camera flip -->
+  <div id="topHud">
+    <div class="hud-pill">
+      <span class="live-dot" id="trackDot"></span>
+      <span id="trackStatus">Camera Ready</span>
+    </div>
+    <div style="display:flex; gap:8px; pointer-events:auto;">
+      <button id="flipCamBtn" class="glass-btn ray-target" type="button">Rear Cam</button>
+      <button id="backNativeBtn" class="glass-btn ray-target" type="button">ARCore</button>
+    </div>
+  </div>
+
+  <div id="statusToast" class="status-toast"></div>
+
+  <!-- Bottom Quest settings dock -->
+  <div id="bottomHud">
+    <label class="slider-group" for="pinchSlider">
+      <span>Pinch</span>
+      <input id="pinchSlider" type="range" min="0.18" max="0.65" step="0.01" value="0.36" />
+      <span id="pinchVal">0.36</span>
+    </label>
+    <label class="slider-group" for="dimSlider">
+      <span>Dim</span>
+      <input id="dimSlider" type="range" min="0" max="0.68" step="0.02" value="0.14" />
+      <span id="dimVal">20%</span>
+    </label>
+  </div>
+
+  <!-- Clean Start Camera landing screen -->
+  <div id="landingOverlay">
+    <div class="landing-card">
+      <div class="landing-badge">META QUEST PASSTHROUGH STYLE</div>
+      <h1>Spatial Hand Tracking</h1>
+      <p>
+        Uses your <strong>rear camera</strong> for live room passthrough and tracks your index finger
+        to cast a glowing VR laser beam at the floating <strong>YouTube Projector</strong>.
+      </p>
+      <button id="startCameraBtn" class="start-cta" type="button">Start Camera</button>
+      <p class="landing-hint">
+        Pinch thumb + index to click buttons or grab the top bar to drag the screen.
+        Touch/mouse also works if no hand is visible.
+      </p>
+    </div>
+  </div>
+
+  <!-- YouTube IFrame API -->
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    (function () {
+      const videoEl = document.getElementById('cameraFeed');
+      const canvasEl = document.getElementById('handCanvas');
+      const ctx = canvasEl.getContext('2d');
+      const reticleEl = document.getElementById('reticle');
+      const projectorWrap = document.getElementById('projectorWrap');
+      const dragBar = document.getElementById('dragBar');
+      const bottomHandle = document.getElementById('bottomHandle');
+      const landingOverlay = document.getElementById('landingOverlay');
+      const startCameraBtn = document.getElementById('startCameraBtn');
+      const flipCamBtn = document.getElementById('flipCamBtn');
+      const backNativeBtn = document.getElementById('backNativeBtn');
+      const trackStatus = document.getElementById('trackStatus');
+      const trackDot = document.getElementById('trackDot');
+      const toastEl = document.getElementById('statusToast');
+
+      const playPauseBtn = document.getElementById('playPauseBtn');
+      const muteToggleBtn = document.getElementById('muteToggleBtn');
+      const sizeMinusBtn = document.getElementById('sizeMinusBtn');
+      const sizePlusBtn = document.getElementById('sizePlusBtn');
+      const sizeLabel = document.getElementById('sizeLabel');
+      const recenterBtn = document.getElementById('recenterBtn');
+      const loadVideoBtn = document.getElementById('loadVideoBtn');
+      const videoUrlInput = document.getElementById('videoUrlInput');
+      const presetChips = Array.from(document.querySelectorAll('.preset-chip'));
+
+      const pinchSlider = document.getElementById('pinchSlider');
+      const pinchVal = document.getElementById('pinchVal');
+      const dimSlider = document.getElementById('dimSlider');
+      const dimVal = document.getElementById('dimVal');
+
+      // State
+      let facingMode = 'environment'; // Rear camera default
+      let mediaStream = null;
+      let handsDetector = null;
+      let processingFrame = false;
+      let rafId = null;
+
+      let pinchThreshold = parseFloat(pinchSlider.value);
+      let isPinching = false;
+      let wasPinching = false;
+      let aimX = window.innerWidth * 0.5;
+      let aimY = window.innerHeight * 0.5;
+      let lastHoveredEl = null;
+
+      // Projector transform state
+      let projX = window.innerWidth * 0.5;
+      let projY = window.innerHeight * 0.44;
+      let projScale = 1.0;
+      let isDraggingProjector = false;
+      let dragOffsetX = 0;
+      let dragOffsetY = 0;
+
+      // YouTube Player state
+      let ytPlayer = null;
+      let ytReady = false;
+      let isPlaying = false;
+      let isMuted = false;
+      let currentVideoId = 'jfKfPfyJRdk';
+
+      // Web Audio API subtle click sound
+      let audioCtx = null;
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+      }
+
+      function playPinchSound(down) {
+        try {
+          ensureAudio();
+          if (!audioCtx) return;
+          const now = audioCtx.currentTime;
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = down ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(down ? 980 : 620, now);
+          osc.frequency.exponentialRampToValueAtTime(down ? 440 : 380, now + 0.045);
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(down ? 0.11 : 0.05, now + 0.006);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.06);
+        } catch (_) {}
+      }
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      }
+
+      function resizeCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvasEl.width = Math.floor(window.innerWidth * dpr);
+        canvasEl.height = Math.floor(window.innerHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      resizeCanvas();
+      window.addEventListener('resize', () => {
+        resizeCanvas();
+        clampProjector();
+        applyProjectorTransform();
+      });
+
+      function clampProjector() {
+        const padX = 72;
+        const padY = 92;
+        projX = Math.max(padX, Math.min(window.innerWidth - padX, projX));
+        projY = Math.max(padY, Math.min(window.innerHeight - padY, projY));
+      }
+
+      function applyProjectorTransform() {
+        const nx = (projX / window.innerWidth - 0.5) * 2;
+        const ny = (projY / window.innerHeight - 0.5) * 2;
+        const ry = (-nx * 10).toFixed(2) + 'deg';
+        const rx = (ny * 7).toFixed(2) + 'deg';
+        projectorWrap.style.left = projX + 'px';
+        projectorWrap.style.top = projY + 'px';
+        document.documentElement.style.setProperty('--proj-scale', projScale.toFixed(2));
+        document.documentElement.style.setProperty('--proj-rx', rx);
+        document.documentElement.style.setProperty('--proj-ry', ry);
+        sizeLabel.textContent = Math.round(projScale * 100) + '%';
+      }
+      applyProjectorTransform();
+
+      // YouTube IFrame API initialization
+      window.onYouTubeIframeAPIReady = function () {
+        ytPlayer = new YT.Player('ytPlayerFrame', {
+          videoId: currentVideoId,
+          playerVars: {
+            autoplay: 0,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            controls: 1,
+            enablejsapi: 1,
+          },
+          events: {
+            onReady: function () {
+              ytReady = true;
+            },
+            onStateChange: function (e) {
+              isPlaying = e.data === YT.PlayerState.PLAYING;
+              playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+            },
+          },
+        });
+      };
+
+      function extractYouTubeId(raw) {
+        const t = (raw || '').trim();
+        if (!t) return null;
+        if (/^[A-Za-z0-9_-]{11}$/.test(t)) return t;
+        const patterns = [
+          /youtu\.be\/([A-Za-z0-9_-]{11})/,
+          /youtube\.com\/watch\?.*v=([A-Za-z0-9_-]{11})/,
+          /youtube\.com\/embed\/([A-Za-z0-9_-]{11})/,
+          /youtube\.com\/shorts\/([A-Za-z0-9_-]{11})/,
+        ];
+        for (const p of patterns) {
+          const m = t.match(p);
+          if (m) return m[1];
+        }
+        return null;
+      }
+
+      function loadVideoByInput(raw) {
+        const id = extractYouTubeId(raw);
+        if (!id) {
+          showToast('Enter a valid YouTube URL or 11-char ID');
+          return;
+        }
+        currentVideoId = id;
+        presetChips.forEach((c) => c.classList.toggle('active', c.dataset.vid === id));
+        if (ytReady && ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
+          ytPlayer.loadVideoById(id);
+          isPlaying = true;
+          playPauseBtn.textContent = 'Pause';
+          showToast('Loaded video ' + id);
+        } else {
+          const frame = document.getElementById('ytPlayerFrame');
+          if (frame && frame.tagName === 'IFRAME') {
+            frame.src = 'https://www.youtube.com/embed/' + id + '?autoplay=1&playsinline=1&enablejsapi=1';
+          }
+        }
+      }
+
+      // External pinchable controls
+      playPauseBtn.addEventListener('click', () => {
+        if (!ytReady || !ytPlayer) {
+          showToast('Player initializing…');
+          return;
+        }
+        if (isPlaying) {
+          ytPlayer.pauseVideo();
+          isPlaying = false;
+          playPauseBtn.textContent = 'Play';
+        } else {
+          ytPlayer.playVideo();
+          isPlaying = true;
+          playPauseBtn.textContent = 'Pause';
+        }
+      });
+
+      muteToggleBtn.addEventListener('click', () => {
+        if (!ytReady || !ytPlayer) return;
+        isMuted = !isMuted;
+        if (isMuted) ytPlayer.mute(); else ytPlayer.unMute();
+        muteToggleBtn.textContent = isMuted ? 'Unmute' : 'Mute';
+      });
+
+      sizeMinusBtn.addEventListener('click', () => {
+        projScale = Math.max(0.62, projScale - 0.1);
+        applyProjectorTransform();
+      });
+
+      sizePlusBtn.addEventListener('click', () => {
+        projScale = Math.min(1.48, projScale + 0.1);
+        applyProjectorTransform();
+      });
+
+      recenterBtn.addEventListener('click', () => {
+        projX = window.innerWidth * 0.5;
+        projY = window.innerHeight * 0.44;
+        projScale = 1.0;
+        applyProjectorTransform();
+        showToast('Projector recentered');
+      });
+
+      loadVideoBtn.addEventListener('click', () => loadVideoByInput(videoUrlInput.value));
+      videoUrlInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') loadVideoByInput(videoUrlInput.value);
+      });
+
+      presetChips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          videoUrlInput.value = '';
+          loadVideoByInput(chip.dataset.vid);
+        });
+      });
+
+      pinchSlider.addEventListener('input', () => {
+        pinchThreshold = parseFloat(pinchSlider.value);
+        pinchVal.textContent = pinchThreshold.toFixed(2);
+      });
+
+      dimSlider.addEventListener('input', () => {
+        const val = parseFloat(dimSlider.value);
+        document.documentElement.style.setProperty('--room-dim', val.toFixed(2));
+        dimVal.textContent = Math.round((val / 0.68) * 100) + '%';
+      });
+
+      backNativeBtn.addEventListener('click', () => {
+        stopCamera();
+        if (window.AirScreensHost && typeof window.AirScreensHost.exitHandTracking === 'function') {
+          window.AirScreensHost.exitHandTracking();
+        }
+      });
+
+      // Fallback pointer dragging on top drag bar / bottom handle
+      function attachPointerDrag(el) {
+        let activePointer = null;
+        el.addEventListener('pointerdown', (e) => {
+          activePointer = e.pointerId;
+          el.setPointerCapture(e.pointerId);
+          isDraggingProjector = true;
+          projectorWrap.classList.add('grabbing');
+          dragOffsetX = projX - e.clientX;
+          dragOffsetY = projY - e.clientY;
+          playPinchSound(true);
+        });
+        el.addEventListener('pointermove', (e) => {
+          if (activePointer !== e.pointerId || !isDraggingProjector) return;
+          projX = e.clientX + dragOffsetX;
+          projY = e.clientY + dragOffsetY;
+          clampProjector();
+          applyProjectorTransform();
+        });
+        const stop = (e) => {
+          if (activePointer !== e.pointerId) return;
+          activePointer = null;
+          isDraggingProjector = false;
+          projectorWrap.classList.remove('grabbing');
+        };
+        el.addEventListener('pointerup', stop);
+        el.addEventListener('pointercancel', stop);
+      }
+      attachPointerDrag(dragBar);
+      attachPointerDrag(bottomHandle);
+
+      // Hit-test floating raycast reticle against outside-iframe VR targets
+      function updateRayInteraction(x, y, pinching) {
+        aimX = Math.max(0, Math.min(window.innerWidth, x));
+        aimY = Math.max(0, Math.min(window.innerHeight, y));
+
+        reticleEl.style.left = aimX + 'px';
+        reticleEl.style.top = aimY + 'px';
+        reticleEl.classList.add('visible');
+        reticleEl.classList.toggle('pinching', pinching);
+
+        // Temporarily hide reticle for elementFromPoint
+        const hit = document.elementFromPoint(aimX, aimY);
+        const target = hit ? hit.closest('.ray-target') : null;
+
+        if (lastHoveredEl && lastHoveredEl !== target) {
+          lastHoveredEl.classList.remove('ray-hover');
+        }
+        if (target) {
+          target.classList.add('ray-hover');
+        }
+        lastHoveredEl = target;
+
+        // Pinch start edge
+        if (pinching && !wasPinching) {
+          playPinchSound(true);
+          if (target && target.dataset.role === 'drag-handle') {
+            isDraggingProjector = true;
+            projectorWrap.classList.add('grabbing');
+            dragOffsetX = projX - aimX;
+            dragOffsetY = projY - aimY;
+          } else if (target && typeof target.click === 'function') {
+            target.click();
+          }
+        }
+
+        // Pinch hold drag
+        if (pinching && isDraggingProjector) {
+          projX = aimX + dragOffsetX;
+          projY = aimY + dragOffsetY;
+          clampProjector();
+          applyProjectorTransform();
+        }
+
+        // Pinch release edge
+        if (!pinching && wasPinching) {
+          playPinchSound(false);
+          if (isDraggingProjector) {
+            isDraggingProjector = false;
+            projectorWrap.classList.remove('grabbing');
+          }
+        }
+
+        wasPinching = pinching;
+      }
+
+      // Draw glowing VR laser beam shooting from index knuckle (5) through fingertip (8)
+      function drawHandAndBeam(landmarks) {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        ctx.clearRect(0, 0, w, h);
+
+        if (!landmarks) {
+          reticleEl.classList.remove('visible');
+          return;
+        }
+
+        const mirror = facingMode === 'user';
+        const pt = (lm) => ({
+          x: (mirror ? 1 - lm.x : lm.x) * w,
+          y: lm.y * h,
+        });
+
+        const wrist = pt(landmarks[0]);
+        const thumbTip = pt(landmarks[4]);
+        const indexMcp = pt(landmarks[5]); // Index knuckle
+        const indexPip = pt(landmarks[6]);
+        const indexDip = pt(landmarks[7]);
+        const indexTip = pt(landmarks[8]);
+        const middleMcp = pt(landmarks[9]);
+        const pinkyMcp = pt(landmarks[17]);
+
+        // Hand scale normalization using wrist -> middle knuckle
+        const handScale = Math.max(40, Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y));
+        const pinchDist = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+        const normalizedPinch = pinchDist / handScale;
+        isPinching = normalizedPinch < pinchThreshold;
+
+        // Raycast vector from index knuckle (5) through index fingertip (8)
+        let dx = indexTip.x - indexMcp.x;
+        let dy = indexTip.y - indexMcp.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        dx /= len;
+        dy /= len;
+
+        // Project laser ray forward across screen to aim point
+        const beamLength = Math.max(w, h) * 0.42;
+        const targetX = indexTip.x + dx * beamLength;
+        const targetY = indexTip.y + dy * beamLength;
+
+        // Outer glowing beam
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(indexMcp.x, indexMcp.y);
+        ctx.lineTo(targetX, targetY);
+        ctx.strokeStyle = isPinching ? 'rgba(34, 211, 238, 0.92)' : 'rgba(200, 236, 255, 0.72)';
+        ctx.lineWidth = isPinching ? 6 : 4;
+        ctx.lineCap = 'round';
+        ctx.shadowColor = isPinching ? '#22d3ee' : '#bae6fd';
+        ctx.shadowBlur = isPinching ? 24 : 16;
+        ctx.stroke();
+
+        // Crisp white inner laser core
+        ctx.beginPath();
+        ctx.moveTo(indexMcp.x, indexMcp.y);
+        ctx.lineTo(targetX, targetY);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+        ctx.lineWidth = isPinching ? 2.2 : 1.5;
+        ctx.shadowBlur = 0;
+        ctx.stroke();
+
+        // Subtle glowing index & thumb joints
+        const joints = [indexMcp, indexPip, indexDip, indexTip, thumbTip, pinkyMcp];
+        joints.forEach((j, idx) => {
+          ctx.beginPath();
+          ctx.arc(j.x, j.y, idx === 3 || idx === 4 ? (isPinching ? 7 : 5) : 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = isPinching && (idx === 3 || idx === 4) ? '#22d3ee' : 'rgba(255, 255, 255, 0.85)';
+          ctx.fill();
+        });
+
+        // Subtle pinch link line between thumb tip and index tip
+        ctx.beginPath();
+        ctx.moveTo(thumbTip.x, thumbTip.y);
+        ctx.lineTo(indexTip.x, indexTip.y);
+        ctx.strokeStyle = isPinching ? 'rgba(34, 211, 238, 0.9)' : 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = isPinching ? 2.5 : 1.2;
+        ctx.setLineDash(isPinching ? [] : [4, 4]);
+        ctx.stroke();
+        ctx.restore();
+
+        // Smooth reticle follow
+        const smooth = 0.32;
+        const nextX = aimX + (targetX - aimX) * smooth;
+        const nextY = aimY + (targetY - aimY) * smooth;
+        updateRayInteraction(nextX, nextY, isPinching);
+      }
+
+      // Initialize MediaPipe Hands detector
+      function initHands() {
+        if (handsDetector) return;
+        if (typeof Hands !== 'function') {
+          trackStatus.textContent = 'Touch Mode (MediaPipe offline)';
+          trackDot.style.background = '#fcd34d';
+          return;
+        }
+        try {
+          handsDetector = new Hands({
+            locateFile: (file) =>
+              'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + file,
+          });
+          handsDetector.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.62,
+            minTrackingConfidence: 0.55,
+          });
+          handsDetector.onResults((results) => {
+            const lms = results.multiHandLandmarks && results.multiHandLandmarks[0];
+            if (lms) {
+              trackStatus.textContent = isPinching ? 'Pinch Active' : 'Hand Tracked';
+              trackDot.style.background = isPinching ? '#22d3ee' : '#6ee7b7';
+              drawHandAndBeam(lms);
+            } else {
+              trackStatus.textContent = facingMode === 'environment' ? 'Rear Cam · Show Hand' : 'Front Cam · Show Hand';
+              trackDot.style.background = '#f8fafc';
+              drawHandAndBeam(null);
+            }
+          });
+        } catch (err) {
+          trackStatus.textContent = 'Touch Mode';
+          trackDot.style.background = '#fcd34d';
+        }
+      }
+
+      function loopFrames() {
+        if (!mediaStream) return;
+        if (handsDetector && videoEl.readyState >= 2 && !processingFrame) {
+          processingFrame = true;
+          handsDetector.send({ image: videoEl })
+            .catch(() => {})
+            .finally(() => { processingFrame = false; });
+        }
+        rafId = requestAnimationFrame(loopFrames);
+      }
+
+      function stopCamera() {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (mediaStream) {
+          mediaStream.getTracks().forEach((t) => t.stop());
+          mediaStream = null;
+        }
+        videoEl.srcObject = null;
+      }
+
+      async function startCamera(mode) {
+        facingMode = mode;
+        flipCamBtn.textContent = mode === 'environment' ? 'Rear Cam' : 'Front Cam';
+        videoEl.classList.toggle('mirrored', mode === 'user');
+        stopCamera();
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          trackStatus.textContent = 'No Camera API · Touch Mode';
+          showToast('Camera unavailable; drag projector directly.');
+          return;
+        }
+
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: mode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+          videoEl.srcObject = mediaStream;
+          await videoEl.play();
+          trackStatus.textContent = mode === 'environment' ? 'Rear Cam · Show Hand' : 'Front Cam · Show Hand';
+          initHands();
+          loopFrames();
+        } catch (err) {
+          trackStatus.textContent = 'Camera Blocked · Touch Mode';
+          trackDot.style.background = '#fb7185';
+          showToast('Allow camera permission for live passthrough.');
+        }
+      }
+
+      startCameraBtn.addEventListener('click', () => {
+        ensureAudio();
+        playPinchSound(true);
+        landingOverlay.classList.add('hidden');
+        startCamera(facingMode);
+      });
+
+      flipCamBtn.addEventListener('click', () => {
+        const next = facingMode === 'environment' ? 'user' : 'environment';
+        startCamera(next);
+        showToast(next === 'environment' ? 'Switched to Rear Camera' : 'Switched to Front Camera');
+      });
+    })();
+  </script>
+</body>
+</html>

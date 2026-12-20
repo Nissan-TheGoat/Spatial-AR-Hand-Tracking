@@ -1,0 +1,6 @@
+{
+  "name": "AirScreens",
+  "description": "Mixed-reality viewer that anchors interactive floating app windows (YouTube, Browser, Clock, Notes) in 3D space using ARCore and SceneView.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
